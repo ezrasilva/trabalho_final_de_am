@@ -15,7 +15,8 @@ de decisão.
 ```
 .
 ├── trabalho_pratico_am.ipynb   # relatório + código (já executado, com todas as saídas)
-├── trabalho_pratico_am.html    # mesma coisa, para ler no navegador
+├── trabalho_pratico_am.md      # mesmo conteúdo em Markdown, para ler direto no GitHub
+├── trabalho_pratico_am_files/  # imagens usadas pelo .md
 ├── data/                       # KDDTrain+.txt e KDDTest+.txt (NSL-KDD)
 ├── figures/                    # figuras geradas pelo notebook (usadas também no vídeo)
 ├── requirements.txt

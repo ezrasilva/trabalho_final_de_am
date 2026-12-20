@@ -2,7 +2,7 @@
 
 Trabalho Prático da 3ª Avaliação, Aprendizado de Máquina (UFPA/FACOMP), Prof. Dr. Jefferson Magalhães de Morais.
 
-**Integrantes:** Antonio Esdras Vieira Da Silva · Maria Eduarda Borges Pinheiro · Thiago Silva
+**Integrantes:** Antonio Esdras Vieira Da Silva · Maria Eduarda Borges Pinheiro · Thiago Leonardo da Silva Correa
 
 Projeto de **classificação binária** (tráfego normal × ataque) com a base **NSL-KDD**, seguindo a metodologia
 CRISP-DM. O teste oficial (`KDDTest+`) contém 17 tipos de ataque que não aparecem no treino. Por isso, além

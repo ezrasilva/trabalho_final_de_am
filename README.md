@@ -19,7 +19,6 @@ de decisão.
 ├── data/                       # KDDTrain+.txt e KDDTest+.txt (NSL-KDD)
 ├── figures/                    # figuras geradas pelo notebook (usadas também no vídeo)
 ├── requirements.txt
-├── roteiro_video.md
 └── README.md
 ```
 

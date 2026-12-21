@@ -2,7 +2,7 @@
 
 ## 1. Identificação
 
-**Trabalho Prático – 3ª Avaliação · Aprendizado de Máquina**
+**Trabalho Prático – 3ª Avaliação · Aprendizado de Máquina**<br>
 Universidade Federal do Pará – Faculdade de Computação · Prof. Dr. Jefferson Magalhães de Morais
 
 **Integrantes**
@@ -12,6 +12,27 @@ Universidade Federal do Pará – Faculdade de Computação · Prof. Dr. Jeffers
 
 **Trilha:** classificação binária (tráfego normal × ataque) · **Metodologia:** CRISP-DM
 
+### Resumo
+
+Este trabalho investiga se um classificador treinado com conexões de rede rotuladas consegue detectar
+intrusões **inclusive de tipos de ataque que não apareceram no treino**, situação inevitável em uma rede
+real. Usamos a base NSL-KDD, cujo conjunto de teste oficial contém 17 tipos de ataque ausentes do treino.
+Comparamos um baseline (`DummyClassifier`) com Regressão Logística, Árvore de Decisão, Random Forest e
+Gradient Boosting em dois protocolos de validação cruzada: o estratificado tradicional e um protocolo
+**por tipo de ataque**, que propomos para simular ataques desconhecidos usando apenas os dados de treino.
+
+O protocolo tradicional indicou 99,8% de detecção. O protocolo por tipo de ataque indicou 66,9%, e o teste
+oficial confirmou **66,7%**, mostrando que a validação aleatória superestima muito o desempenho real. O
+modelo escolhido (Gradient Boosting), com o limiar de decisão ajustado para no máximo 1% de alarmes falsos
+na validação, detectou **79,2%** dos ataques do teste, com **3,8%** de falsos positivos; o baseline
+detecta 0%. A análise de erros mostra que as falhas se concentram em ataques de acesso remoto (R2L), que
+os atributos disponíveis, sem conteúdo dos pacotes, não conseguem distinguir do tráfego normal.
+
+### Como ler este relatório
+
+O relatório segue as fases do CRISP-DM. Cada análise termina com um quadro **Decisão**, que diz o que foi
+decidido a partir dela e por quê. A Seção 8.4 reúne todas as decisões em uma única tabela.
+
 | Fase CRISP-DM | Seção |
 |---|---|
 | Compreensão do negócio | 2 |
@@ -19,7 +40,7 @@ Universidade Federal do Pará – Faculdade de Computação · Prof. Dr. Jeffers
 | Preparação dos dados | 5 |
 | Modelagem | 6 e 7 |
 | Avaliação | 7 e 8 |
-| Implantação (discussão) | 8 e 9 |
+| Implantação (discussão) | 8.5 |
 
 ## 2. Introdução e compreensão do problema
 
@@ -32,7 +53,18 @@ mesmo host.
 **Questão.** *Um classificador treinado com conexões rotuladas consegue distinguir tráfego normal de ataques
 e, principalmente, **continua funcionando quando surgem tipos de ataque que não estavam no treino**?*
 
-A segunda parte é o ponto central do projeto: na prática, um IDS sempre vai encontrar ataques novos.
+A segunda parte é o ponto central do projeto: na prática, um IDS sempre vai encontrar ataques novos, e um
+modelo que só reconhece o que já viu tem pouco valor em relação a um IDS de assinaturas.
+
+**Objetivos específicos.**
+1. Medir o desempenho de diferentes famílias de modelos na detecção de ataques **conhecidos** e **novos**.
+2. Verificar se é possível **estimar, usando só o treino**, o desempenho em ataques novos.
+3. Escolher um ponto de operação (limiar) compatível com o custo real dos erros em um IDS.
+4. Entender **quais ataques** o modelo não detecta e por quê.
+
+**Hipótese de trabalho.** Como o teste oficial contém ataques ausentes do treino, esperamos que uma
+validação cruzada com dobras aleatórias seja otimista, e que uma validação que esconda tipos de ataque
+inteiros do treino estime melhor o desempenho no teste.
 
 **Tipo de tarefa.** Classificação supervisionada binária. Classe positiva = **ataque (1)**; negativa = **normal (0)**.
 
@@ -41,8 +73,9 @@ A segunda parte é o ponto central do projeto: na prática, um IDS sempre vai en
 - **Falso positivo (FP):** conexão normal sinalizada → gera alarme falso. Em grande volume, os analistas
   passam a ignorar os alertas (*alert fatigue*), então a taxa de FP também precisa ser controlada.
 
-Por isso as métricas principais são o **recall da classe ataque** (taxa de detecção) e a **taxa de falsos
-positivos (FPR)** sobre o tráfego normal.
+> **Decisão:** as métricas principais são o **recall da classe ataque** (taxa de detecção) e a **taxa de
+> falsos positivos (FPR)** sobre o tráfego normal. A acurácia não é usada para decidir nada, porque ela
+> mistura os dois tipos de erro e depende da proporção de ataques, que muda entre treino e teste.
 
 
 ```python
@@ -336,6 +369,11 @@ print("Registros de teste com ataque de tipo novo:", int(test_raw.tipo_novo.sum(
     Registros de teste com ataque de tipo novo: 3750 (16.6% do teste)
 
 
+> **Decisão:** o alvo do modelo é **binário** (ataque × normal), porque a pergunta operacional de um IDS é
+> "devo alertar?". As 4 categorias e os 39 tipos de ataque não são usados no treino como alvo, mas são
+> usados (i) para construir o protocolo de validação por tipo de ataque (Seção 6) e (ii) para a análise de
+> erros (Seção 8). A coluna `tipo_novo` marca os registros de teste cujo tipo de ataque não existe no treino.
+
 **Limitações da base.**
 - O tráfego é **simulado** (rede militar do DARPA em 1998) e os ataques são de **mais de 25 anos atrás**.
   Não representa tráfego atual nem de dispositivos IoT, criptografia em massa ou ataques modernos.
@@ -456,13 +494,19 @@ plt.tight_layout(); plt.savefig(FIG / "01_categorias.png", dpi=150); plt.show()
 
 
     
-![figura](trabalho_pratico_am_files/trabalho_pratico_am_8_4.png)
+![figura](trabalho_pratico_am_files/trabalho_pratico_am_9_4.png)
     
 
 
-O treino é aproximadamente **balanceado na classe binária** (≈ 53% normal, 47% ataque), mas muito
-desbalanceado **entre categorias**: R2L e U2R são raríssimos no treino e bem mais frequentes no teste.
-Essa já é uma primeira pista de que o desempenho no teste será diferente do desempenho no treino.
+**Leitura.** O treino é aproximadamente **balanceado na classe binária** (53,5% normal, 46,5% ataque), mas
+muito desbalanceado **entre categorias**: R2L é 0,8% e U2R é 0,04% do treino, enquanto no teste esses
+valores sobem para 12,2% e 0,9%. Além disso, a proporção de normais cai de 53,5% para 43,1%. Treino e teste,
+portanto, **não seguem a mesma distribuição**, e o desempenho no teste deve ser diferente do medido no treino.
+
+> **Decisão:** **não aplicar técnicas de balanceamento** (pesos de classe, SMOTE, subamostragem). A classe
+> binária já está equilibrada no treino, e o desequilíbrio que importa (entre categorias e entre treino e
+> teste) não se resolve reamostrando o treino: replicar os 52 exemplos de U2R não cria os tipos de U2R que
+> só existem no teste. O problema real é de **generalização**, tratado pelo protocolo de validação da Seção 6.
 
 
 ```python
@@ -485,12 +529,29 @@ print("Valores distintos de 'service' no treino:", train_raw.service.nunique())
 
 
     
-![figura](trabalho_pratico_am_files/trabalho_pratico_am_10_1.png)
+![figura](trabalho_pratico_am_files/trabalho_pratico_am_11_1.png)
     
 
 
     Valores distintos de 'service' no treino: 70
 
+
+**Leitura.** Três padrões chamam atenção no treino:
+- O `neptune` (um *SYN flood*) sozinho representa **70% de todos os ataques**. Um modelo pode atingir alto
+  desempenho apenas aprendendo a reconhecer esse ataque.
+- O `flag` é muito informativo: das 34.851 conexões com `flag = S0` (SYN enviado, sem resposta), 99,0% são
+  ataques, quase todas `neptune`; conexões `REJ` (rejeitadas) são 76% ataques.
+- Conexões `icmp` são 84% ataques (sobretudo `smurf` e varreduras com *ping*).
+
+> **Decisão:** codificar `protocol_type`, `service` (70 valores) e `flag` com **one-hot encoding**.
+> Alternativas descartadas: *label/ordinal encoding* criaria uma ordem artificial entre serviços (`http` < `ftp`?),
+> o que prejudica a regressão logística; *target encoding* usaria o alvo para criar o atributo e exigiria
+> cuidado extra contra vazamento. Usamos `handle_unknown="ignore"` para que um serviço nunca visto no treino
+> vire um vetor de zeros, em vez de quebrar o modelo.
+>
+> **Consequência para a validação:** como o `neptune` domina, uma validação aleatória sempre terá muitos
+> `neptune` no treino e na validação, o que deixa o problema fácil demais. Isso reforça a necessidade de um
+> protocolo que esconda tipos de ataque inteiros (Seção 6).
 
 
 ```python
@@ -628,9 +689,22 @@ plt.tight_layout(); plt.savefig(FIG / "03_bytes.png", dpi=150, bbox_inches="tigh
 
 
     
-![figura](trabalho_pratico_am_files/trabalho_pratico_am_11_1.png)
+![figura](trabalho_pratico_am_files/trabalho_pratico_am_13_1.png)
     
 
+
+**Leitura.** Os atributos numéricos têm escalas muito diferentes (taxas entre 0 e 1, contagens até 511,
+bytes até 1,4 × 10⁹) e caudas extremamente longas: vários têm assimetria acima de 50 e mais de 99% de zeros.
+Nos histogramas em escala logarítmica, ataques e tráfego normal ocupam faixas diferentes de `src_bytes` e
+`dst_bytes`.
+
+> **Decisão:** aplicar **`log1p` (log(1 + x))** aos atributos de contagem e volume com cauda longa. A regra é
+> objetiva e calculada só no treino: assimetria > 5 e valor máximo > 1 (para não transformar as taxas, que já
+> estão entre 0 e 1). Resultado: 13 atributos transformados, listados na Seção 5.
+> Alternativas consideradas: (i) só padronizar, o que não resolve as caudas, porque um valor de 10⁹ continua
+> dominando; (ii) remover outliers, descartado porque volumes extremos são justamente a assinatura de ataques
+> como `back` e transbordamentos de buffer; (iii) `QuantileTransformer`, que também funcionaria, mas é menos
+> interpretável. O efeito do `log1p` é testado no experimento da Seção 7.2.
 
 
 ```python
@@ -710,6 +784,19 @@ pd.DataFrame({"AUC (|separação|)": sep, "direção": np.where(auc_uni[sep.inde
 
 
 
+**Leitura.** Medimos a AUC de cada atributo sozinho (0,5 = não separa; 1,0 = separa perfeitamente). Os mais
+discriminativos são o **volume de dados** (`dst_bytes`, `src_bytes`, AUC ≈ 0,90) e os **padrões de repetição
+de serviço** (`dst_host_srv_count`, `same_srv_rate`). A direção "↓ ataque" indica que ataques tendem a ter
+valores menores: muitos ataques DoS e varreduras trocam pouco ou nenhum dado (por exemplo, conexões SYN sem
+resposta), enquanto conexões normais transferem conteúdo. Nenhum atributo isolado passa de 0,90, ou seja, o
+problema exige combinar atributos.
+
+> **Decisão:** **não fazer seleção de atributos.** Os atributos com pouca separação global (como
+> `num_failed_logins`, `hot`, `root_shell`) quase sempre são zero, mas são exatamente os que poderiam
+> indicar ataques raros de acesso remoto e escalada de privilégio (R2L e U2R). Uma seleção baseada em
+> separação global os descartaria. Os modelos de árvore e a regularização da regressão logística já lidam
+> com atributos pouco úteis.
+
 
 ```python
 corr = train_raw[[c for c in num_cols if c not in const]].corr()
@@ -725,7 +812,7 @@ print("Pares com |r| > 0,95:", len(pares)); pares.head(8)
 
 
     
-![figura](trabalho_pratico_am_files/trabalho_pratico_am_13_0.png)
+![figura](trabalho_pratico_am_files/trabalho_pratico_am_17_0.png)
     
 
 
@@ -800,32 +887,51 @@ print("Pares com |r| > 0,95:", len(pares)); pares.head(8)
 
 
 
-**Achados da EDA.**
-1. **Sem ausentes e sem duplicados**; `num_outbound_cmds` é constante (sempre 0).
-2. **Três atributos categóricos** (`protocol_type`, `service` com 70 valores, `flag`). O `flag` é muito
-   informativo: conexões com `S0` (SYN sem resposta) são quase todas DoS (*SYN flood* do `neptune`).
-3. **Escalas e assimetria extremas**: `src_bytes` vai de 0 a mais de 10⁹ e vários atributos são > 90%
-   zeros. Uma transformação logarítmica deixa essas distribuições mais tratáveis.
-4. **Atributos de taxa de erro** (`serror_rate`, `dst_host_serror_rate`, ...) e de mesmo serviço separam
-   bem as classes, mas são **fortemente correlacionados entre si** (vários pares com |r| > 0,95).
-5. **Mudança de distribuição treino → teste**: o teste tem mais ataques (57%), muito mais R2L/U2R e 17
-   tipos de ataque novos. Esperamos que métricas medidas só no treino sejam otimistas.
+**Leitura.** Há 10 pares de atributos com |r| > 0,95, quase todos do grupo de **taxas de erro**: a mesma
+taxa de erro calculada em janelas diferentes (2 segundos × últimas 100 conexões) ou para o host × para o
+serviço (`serror_rate` × `srv_serror_rate` × `dst_host_serror_rate`). Também `num_compromised` e `num_root`
+são praticamente idênticos (r = 0,999).
+
+> **Decisão:** **manter os atributos correlacionados.** Árvores escolhem um dos atributos redundantes em
+> cada divisão sem prejuízo para a predição, e a regressão logística usa regularização L2, que distribui o
+> peso entre atributos correlacionados em vez de produzir coeficientes instáveis. O custo da redundância
+> fica na **interpretação**: a importância de um grupo pode se dividir entre seus membros (considerado na
+> Seção 8.2).
+
+**Síntese da EDA: achados e decisões**
+
+| # | Achado | Decisão |
+|---|---|---|
+| 1 | Sem ausentes e sem duplicados; `num_outbound_cmds` constante (sempre 0) | sem imputação; descartar `num_outbound_cmds` |
+| 2 | Coluna `difficulty` é metadado de construção da base | descartar (vazamento de informação) |
+| 3 | 3 atributos categóricos; `flag` e `protocol_type` muito informativos | one-hot com `handle_unknown="ignore"` |
+| 4 | Escalas e caudas extremas em contagens e volumes | `log1p` em 13 atributos (regra objetiva no treino) |
+| 5 | Outliers concentrados em ataques | manter outliers |
+| 6 | Grupos de taxas de erro com \|r\| > 0,95 | manter; considerar na interpretação |
+| 7 | Classe binária equilibrada no treino | não balancear |
+| 8 | `neptune` = 70% dos ataques; teste com 17 tipos novos e muito mais R2L/U2R | validação por tipo de ataque (Seção 6) |
 
 ## 5. Preparação dos dados
 
-| Decisão | Justificativa |
-|---|---|
-| Descartar `difficulty` | metadado da construção da base → vazamento |
-| Descartar `num_outbound_cmds` | constante no treino, sem informação |
-| Alvo binário `ataque` | objetivo do IDS é decidir se alerta; a categoria fica para a análise de erros |
-| One-hot em `protocol_type`, `service`, `flag` com `handle_unknown="ignore"` | categorias sem ordem; o modelo não quebra se surgir um serviço não visto |
-| `log1p` nos atributos de contagem/volume com cauda longa | reduz a influência de valores extremos (10⁹ bytes) e ajuda modelos lineares |
-| `StandardScaler` (só para a regressão logística) | modelos lineares com regularização são sensíveis à escala; árvores não são |
-| **Manter outliers** | volumes de bytes extremos são justamente sinais de alguns ataques (ex.: `back`, `smurf`) |
-| Não remover atributos correlacionados | árvores lidam bem com redundância; para a regressão logística a regularização L2 reduz o problema |
+A tabela resume as transformações aplicadas, as alternativas consideradas e a justificativa da escolha.
 
-Todas as transformações aprendidas ficam em um `ColumnTransformer` **dentro do `Pipeline`**: em cada dobra da
-validação cruzada elas são ajustadas só com os dados de treino da dobra, e o teste nunca participa.
+| Decisão | Alternativa considerada | Justificativa |
+|---|---|---|
+| Descartar `difficulty` | usar como atributo | é metadado da construção da base (quantos classificadores acertaram o registro) → vazamento |
+| Descartar `num_outbound_cmds` | manter | constante no treino, não carrega informação |
+| Alvo binário `ataque` | alvo com 5 categorias | o IDS precisa decidir se alerta; categorias ficam para validação e análise de erros |
+| One-hot em `protocol_type`, `service`, `flag` | ordinal / target encoding | categorias sem ordem; one-hot não usa o alvo; `handle_unknown="ignore"` tolera serviços novos |
+| `log1p` em 13 atributos de cauda longa | só padronizar; `QuantileTransformer` | reduz a influência de valores de até 10⁹ mantendo a ordem dos valores; efeito testado na Seção 7.2 |
+| `StandardScaler` só na regressão logística | padronizar para todos | modelos lineares regularizados dependem da escala; árvores não |
+| Manter outliers | remover por IQR | volumes extremos são sinal de ataque |
+| Manter atributos correlacionados | remover um de cada par | árvores e regularização L2 toleram redundância (Seção 4) |
+| Sem balanceamento | SMOTE / pesos de classe | a classe binária já é equilibrada (Seção 4) |
+
+**Prevenção de vazamento.** Todas as transformações que aprendem algo dos dados (as categorias do one-hot e
+as médias e desvios do `StandardScaler`) ficam em um `ColumnTransformer` **dentro do `Pipeline`** do modelo.
+Assim, em cada dobra da validação cruzada elas são ajustadas apenas com os dados de treino daquela dobra, e o
+conjunto de teste nunca é usado para ajustar nada. A lista de atributos com `log1p` foi definida pela regra
+da Seção 4 aplicada ao treino.
 
 
 ```python
@@ -866,45 +972,87 @@ print("Dimensão após o pré-processamento:", n_saida)
     Dimensão após o pré-processamento: 121
 
 
+**Leitura.** Os 40 atributos de entrada viram **121 colunas** depois do pré-processamento: os três
+categóricos geram 84 colunas de one-hot (3 protocolos + 70 serviços + 11 *flags*), e os 37 numéricos
+continuam como uma coluna cada. A mesma função `preproc` monta o pré-processamento de todos os modelos,
+mudando apenas se há padronização (`escalar`) e se há `log1p` (`log`), o que garante que todos recebem os
+mesmos dados.
+
 ## 6. Metodologia
 
-**Baseline (obrigatório).** `DummyClassifier(strategy="most_frequent")`: sempre prevê "normal". Como
-referência simples adicional, usamos uma **árvore de decisão** com parâmetros padrão.
+### 6.1 Baseline e modelos
 
-**Modelos comparados:**
+**Baseline (obrigatório).** `DummyClassifier(strategy="most_frequent")`: sempre prevê a classe mais
+frequente do treino ("normal"). Ele mostra o desempenho de um modelo que não aprende nada: detecção de 0%.
+Como referência simples adicional, usamos uma **árvore de decisão** com parâmetros padrão.
 
-| Modelo | Por que incluir |
-|---|---|
-| Regressão Logística (L2) | modelo linear e interpretável; referência de fronteira simples |
-| Árvore de Decisão | regras legíveis; também funciona como baseline não linear |
-| Random Forest | conjunto de árvores com *bagging*; robusto a escala, outliers e redundância |
-| Gradient Boosting (`HistGradientBoostingClassifier`) | conjunto sequencial de árvores, em geral muito forte em dados tabulares |
+| Modelo | Por que incluir | Hiperparâmetros ajustados (grade) |
+|---|---|---|
+| Regressão Logística (L2) | modelo linear e interpretável; testa se uma fronteira simples basta | `C` ∈ {0,01; 1; 100} (inverso da força de regularização) |
+| Árvore de Decisão | regras legíveis; baseline não linear | nenhum (parâmetros padrão) |
+| Random Forest | média de muitas árvores treinadas em amostras diferentes (*bagging*); reduz a variância de uma árvore única | `max_features` ∈ {√n; 30%} (atributos sorteados por divisão), `min_samples_leaf` ∈ {1; 5} (tamanho mínimo das folhas) |
+| Gradient Boosting (`HistGradientBoostingClassifier`) | árvores treinadas em sequência, cada uma corrigindo os erros das anteriores; em geral o mais forte em dados tabulares | `learning_rate` ∈ {0,03; 0,1}, `max_leaf_nodes` ∈ {15; 31} (complexidade de cada árvore) |
 
-**Dois protocolos de validação no treino** (o teste oficial fica guardado):
+**Modelos não incluídos.** KNN e SVM com kernel foram descartados por custo: com 126 mil exemplos, o SVM
+com kernel tem tempo de treino que cresce aproximadamente entre o quadrado e o cubo do número de exemplos, e o KNN precisa comparar
+cada conexão de teste com todo o treino. Além disso, ambos dependem de distâncias, que são pouco confiáveis
+com 84 colunas de one-hot e atributos quase sempre zero.
 
-1. **CV estratificada (5 dobras)**: dobras aleatórias. Mede o desempenho em **ataques de tipos já
-   conhecidos**, porque todos os tipos aparecem no treino e na validação.
-2. **CV por tipo de ataque (5 dobras)**: os **tipos de ataque são divididos entre as dobras**, então cada
-   dobra de validação só contém ataques de tipos que o modelo **nunca viu** no treino daquela dobra (o
-   tráfego normal é dividido aleatoriamente). Isso **simula**, usando só o treino, a situação do teste
-   oficial. É o protocolo que usamos para **escolher hiperparâmetros, o modelo final e o limiar**.
+As grades são pequenas de propósito: cada combinação exige 5 treinamentos, e o objetivo é verificar a
+sensibilidade dos modelos à regularização, não espremer décimos de AUC.
 
-**Métricas** (classe positiva = ataque):
-- **Recall (taxa de detecção)**: métrica principal.
-- **FPR (taxa de falsos positivos)** = FP / total de normais: o custo operacional dos alarmes falsos.
-- **Precisão** e **F1**: complementam a leitura.
-- **ROC-AUC**: avalia a ordenação independentemente do limiar e é o critério de seleção de modelos, porque o
-  limiar é escolhido depois.
-- **Acurácia**: só para referência.
+### 6.2 Protocolos de validação
 
-**Ajuste de hiperparâmetros.** Grades pequenas avaliadas pela ROC-AUC na **CV por tipo de ataque**. Como
-essa mesma CV também é usada para comparar os modelos, as médias reportadas para os modelos ajustados ficam
-**levemente otimistas** (não usamos CV aninhada por custo computacional; a confirmação independente é o
-teste oficial, usado uma única vez).
+Usamos o arquivo de teste oficial (`KDDTest+`) **uma única vez**, na Seção 7.4. Todas as escolhas são feitas
+com validação cruzada **dentro do treino**, com dois protocolos:
 
-**Limiar de decisão.** Em vez de 0,5, escolhemos o limiar que **maximiza o recall com FPR ≤ 1%**, usando as
-probabilidades fora da dobra da **CV por tipo de ataque**. O limite de 1% de FPR é uma restrição operacional
-comum em IDS, para que os alertas continuem úteis.
+1. **CV estratificada (5 dobras).** O treino é dividido aleatoriamente em 5 partes com a mesma proporção de
+   ataques; cada parte serve uma vez de validação. Todos os tipos de ataque aparecem no treino e na
+   validação, então esse protocolo mede o desempenho em **ataques de tipos já conhecidos**.
+2. **CV por tipo de ataque (5 dobras)**, proposta neste trabalho. Os 22 **tipos de ataque** do treino são
+   sorteados entre as 5 dobras; o tráfego normal é dividido aleatoriamente. Na dobra *k*, a validação contém
+   os normais da dobra *k* e **somente os ataques dos tipos sorteados para a dobra *k***, e o treino contém
+   todos os outros dados. Assim, **todo ataque avaliado é de um tipo que o modelo nunca viu**. Esse protocolo
+   reproduz, usando só o treino, a situação do teste oficial e do uso real.
+
+> **Decisão:** a **CV por tipo de ataque** é o protocolo usado para escolher os hiperparâmetros, o modelo
+> final e o limiar. A CV estratificada é reportada para comparação, para mostrar o quanto ela superestima o
+> desempenho. A semente é fixa (`SEED = 42`) para que as dobras sejam as mesmas para todos os modelos.
+
+### 6.3 Métricas
+
+Com VP = ataques detectados, FN = ataques não detectados, FP = normais sinalizados e VN = normais aceitos:
+
+| Métrica | Fórmula | Pergunta que responde | Uso |
+|---|---|---|---|
+| **Recall** (taxa de detecção) | VP / (VP + FN) | que fração dos ataques foi detectada? | métrica principal |
+| **FPR** (taxa de falsos positivos) | FP / (FP + VN) | que fração do tráfego normal gerou alarme falso? | restrição operacional |
+| Precisão | VP / (VP + FP) | dos alertas, quantos eram ataques? | complementar |
+| F1 | média harmônica de precisão e recall | equilíbrio entre as duas | complementar |
+| **ROC-AUC** | área sob a curva recall × FPR | o modelo dá probabilidade maior a ataques do que a normais? | **seleção de modelos** |
+| Acurácia | acertos / total | — | só referência |
+
+> **Decisão:** selecionar modelos e hiperparâmetros pela **ROC-AUC**, e não pelo recall. O recall depende do
+> limiar (0,5 por padrão), e nós vamos escolher o limiar depois, de acordo com o custo dos erros. A ROC-AUC
+> mede a qualidade da **ordenação** em todos os limiares ao mesmo tempo, que é o que importa nessa etapa.
+
+### 6.4 Limiar de decisão
+
+O classificador devolve uma probabilidade de ataque; o limiar transforma essa probabilidade em alerta. O
+valor 0,5 não tem nada de especial: ele não leva em conta que um FN (intrusão não detectada) custa mais que
+um FP (alarme falso), nem que os ataques novos podem receber probabilidades baixas.
+
+> **Decisão:** escolher o limiar que **maximiza o recall mantendo a FPR ≤ 1%**, calculado com as
+> probabilidades fora da dobra (*out-of-fold*) da CV por tipo de ataque. O teto de 1% é uma restrição
+> operacional: em uma rede com milhões de conexões por dia, cada ponto percentual de FPR são dezenas de
+> milhares de alarmes falsos, e um IDS com alarmes demais deixa de ser usado.
+
+### 6.5 Limitação metodológica assumida
+
+Os hiperparâmetros são escolhidos com a mesma CV por tipo de ataque usada para comparar os modelos, então as
+médias dos modelos ajustados ficam **levemente otimistas**. A alternativa correta seria a CV aninhada, que
+multiplicaria o custo computacional por cerca de 5. Como as grades são pequenas e o teste oficial, intocado,
+serve de confirmação independente, aceitamos esse viés e o reportamos.
 
 
 ```python
@@ -992,6 +1140,14 @@ tab
 
 
 
+**Leitura.** As dobras da CV por tipo de ataque são muito diferentes entre si: a dobra 0 recebeu `neptune` e
+`smurf` (49.307 ataques), enquanto a dobra 2 ficou com apenas 21 ataques (`loadmodule`, `multihop`, `perl`,
+`spy`). Isso é inevitável quando se sorteiam tipos de ataque com tamanhos tão desiguais.
+
+> **Decisão:** aceitar a heterogeneidade e, por isso, (i) reportar média **e desvio-padrão** das 5 dobras, e
+> (ii) para escolher o limiar, juntar as previsões fora da dobra de todas as dobras em vez de usar a média
+> por dobra, para que a dobra com 21 ataques não tenha o mesmo peso que a dobra com 49 mil.
+
 
 ```python
 def tuned(pipe, grid):
@@ -1033,6 +1189,14 @@ final_pipes = {n: (m.best_estimator_ if isinstance(m, GridSearchCV) else m) for 
     Gradient Boosting  melhores hiperparâmetros: {'clf__learning_rate': 0.1, 'clf__max_leaf_nodes': 15}  (AUC CV-tipo = 0.982)
     tempo total do ajuste: 274 s
 
+
+**Leitura dos hiperparâmetros escolhidos.** Nos três modelos ajustados, a busca preferiu, em pelo menos um
+hiperparâmetro, a opção **mais regularizada** da grade: `C = 0,01` (a regularização mais forte) na regressão
+logística, folhas com no mínimo 5 exemplos no Random Forest e árvores com 15 folhas (em vez de 31) no Gradient
+Boosting. Faz sentido: avaliados em ataques que nunca viram, modelos mais simples, que memorizam menos os
+detalhes dos ataques do treino, generalizam melhor.
+
+> **Decisão:** a partir daqui, cada modelo é usado com os hiperparâmetros fixos acima (`final_pipes`).
 
 ## 7. Experimentos e resultados
 
@@ -1171,9 +1335,27 @@ plt.tight_layout(); plt.savefig(FIG / "05_comparacao_cv.png", dpi=150); plt.show
 
 
     
-![figura](trabalho_pratico_am_files/trabalho_pratico_am_22_0.png)
+![figura](trabalho_pratico_am_files/trabalho_pratico_am_30_0.png)
     
 
+
+**Leitura da comparação.**
+- Na **CV estratificada**, todos os modelos de árvore passam de 0,997 de recall e de ROC-AUC, com FPR de
+  0,1%. Por esse protocolo, o problema pareceria resolvido.
+- Na **CV por tipo de ataque**, o recall no limiar 0,5 cai para 0,56–0,67. A ROC-AUC da árvore única cai
+  para 0,785 e a da regressão logística para 0,883. Os modelos de **conjunto** (Random Forest e Gradient
+  Boosting) mantêm ROC-AUC ≈ 0,98: ainda **ordenam** bem os ataques novos (dão a eles probabilidade maior que
+  ao tráfego normal), mas essa probabilidade muitas vezes fica abaixo de 0,5, e por isso o recall no limiar
+  padrão cai.
+- O desvio-padrão alto (± 0,3 no recall) vem da heterogeneidade das dobras, discutida acima.
+- O **baseline** tem recall de 0,60 ± 0,49 na CV por tipo, mas isso não indica aprendizado. Quando a dobra
+  de validação esconde poucos ataques, os ataques são maioria no treino daquela dobra, e o Dummy passa a
+  prever "ataque" para tudo (recall = 1 e FPR = 1). Nas demais dobras ele prevê "normal" para tudo (recall = 0).
+  Por isso o F1 médio dele é 0,09.
+
+> **Decisão:** descartar a **árvore única** e a **regressão logística** como candidatas a modelo final. Ambas
+> têm ROC-AUC bem menor na CV por tipo de ataque (0,785 e 0,883 contra ≈ 0,98) e a regressão logística tem
+> FPR 16 vezes maior. A escolha fica entre Random Forest e Gradient Boosting.
 
 ### 7.2 Experimento de configuração: transformação logarítmica
 
@@ -1237,6 +1419,14 @@ pd.DataFrame(cfgs).T
 
 
 
+**Leitura.** O `log1p` aumentou a ROC-AUC da regressão logística de 0,842 para 0,883 na CV por tipo de
+ataque, e não mudou nada no Gradient Boosting (resultados idênticos). Os dois resultados eram esperados: o
+modelo linear é sensível às caudas longas, enquanto o `HistGradientBoosting` divide cada atributo em faixas
+pelos quantis, e uma transformação que preserva a ordem dos valores (como o log) não altera os quantis.
+
+> **Decisão:** **manter o `log1p` em todos os pipelines.** Ele melhora o modelo linear e é neutro para as
+> árvores, então mantê-lo deixa o pré-processamento igual para todos os modelos sem custo.
+
 ### 7.3 Escolha do modelo final e do limiar de decisão
 
 
@@ -1281,40 +1471,34 @@ ax.legend(); plt.tight_layout(); plt.savefig(FIG / "06_limiar.png", dpi=150); pl
 
 
     
-![figura](trabalho_pratico_am_files/trabalho_pratico_am_26_2.png)
+![figura](trabalho_pratico_am_files/trabalho_pratico_am_36_2.png)
     
 
 
-**Leitura da comparação (7.1).**
-- Na **CV estratificada** todos os modelos de árvore passam de 0,997 de recall e de ROC-AUC. Por esse
-  protocolo, o problema pareceria resolvido.
-- Na **CV por tipo de ataque**, o recall no limiar 0,5 cai para 0,56–0,67, e a ROC-AUC da árvore
-  única cai para 0,785. Os modelos de **conjunto** (Random Forest e Gradient Boosting) mantêm ROC-AUC ≈ 0,98:
-  ainda **ordenam** bem os ataques novos, mas atribuem a eles probabilidades baixas, que ficam abaixo de 0,5.
-- O desvio-padrão alto (± 0,3) vem da construção do protocolo: cada dobra tem tipos de ataque diferentes,
-  e uma delas tem só 21 ataques (`loadmodule`, `multihop`, `perl`, `spy`).
-- O **baseline** tem recall de 0,60 ± 0,49 na CV por tipo, mas esse número não indica aprendizado. Em algumas
-  dobras de treino os ataques são maioria, e então o Dummy passa a prever "ataque" para tudo (recall = 1 e
-  FPR = 1). Nas outras dobras ele prevê "normal" para tudo. Por isso o F1 dele fica em 0,09.
+**Escolha do modelo.** Pelo critério definido na metodologia (maior ROC-AUC na CV por tipo de ataque), o
+escolhido foi o **Gradient Boosting**: ROC-AUC de 0,982 ± 0,024, contra 0,978 ± 0,033 do Random Forest. A
+diferença na AUC é pequena diante do desvio-padrão, então os dois seriam opções razoáveis; o desempate a
+favor do Gradient Boosting vem de ele ter o maior recall nesse protocolo (0,669 contra 0,561) com a mesma FPR
+(0,1%).
 
-**Experimento do log (7.2).** O `log1p` aumentou a ROC-AUC da regressão logística de 0,842 para 0,883 e não
-alterou o Gradient Boosting. Isso era esperado: o `HistGradientBoosting` discretiza cada atributo por
-quantis, e uma transformação monotônica não muda os quantis.
+**Escolha do limiar.** Com as previsões fora da dobra da CV por tipo de ataque:
+- no limiar 0,5, o modelo detecta 81,9% dos ataques de tipos não vistos, com FPR de 0,09%;
+- o maior limiar com FPR ≤ 1% é **0,039**, que eleva a detecção para **93,3%** com FPR de 1,0%.
 
-**Modelo final.** Pelo critério definido na metodologia (maior ROC-AUC na CV por tipo de ataque), o escolhido
-foi o **Gradient Boosting** (0,982 ± 0,024; Random Forest: 0,978 ± 0,033). A diferença entre os dois é
-pequena diante do desvio, então os dois são opções razoáveis. O Gradient Boosting também teve o maior recall
-nesse protocolo (0,669).
+O gráfico mostra a troca: à medida que o limiar desce de 0,95 até perto de 0,05, o recall sobe de forma
+contínua e a FPR continua praticamente zero; abaixo de ≈ 0,04 a FPR começa a subir rapidamente. O limiar
+escolhido fica no ponto em que a FPR atinge 1%. Um limiar tão baixo confirma o diagnóstico da Seção
+7.1: diante de ataques novos, o modelo fica "inseguro" e atribui probabilidades baixas, mas ainda maiores que
+as do tráfego normal.
 
-**Limiar.** No limiar 0,5, o modelo detectaria 81,9% dos ataques de tipos não vistos (previsões fora da
-dobra). O maior limiar com FPR ≤ 1% é ≈ 0,039, que eleva a detecção para 93,3% com FPR de 1,0%. Um limiar tão
-baixo confirma o diagnóstico: diante de ataques novos, o modelo fica "inseguro" e dá probabilidades baixas,
-mas ainda maiores que as do tráfego normal.
+> **Decisão:** modelo final = **Gradient Boosting** (`learning_rate = 0,1`, `max_leaf_nodes = 15`) com
+> **limiar 0,039**. Tudo foi decidido antes de olhar o conjunto de teste.
 
 ### 7.4 Avaliação final no conjunto de teste oficial (KDDTest+, usado uma única vez)
 
-Os modelos são reajustados no treino completo com os hiperparâmetros escolhidos. Mostramos todos no limiar
-0,5, para comparação, e o modelo final também no limiar escolhido na Seção 7.3.
+Os modelos são reajustados no treino completo com os hiperparâmetros escolhidos e avaliados no teste
+oficial. Mostramos todos no limiar 0,5, para comparação, e o modelo final também no limiar escolhido na
+Seção 7.3. Nenhum resultado desta seção foi usado para mudar escolhas anteriores.
 
 
 ```python
@@ -1463,7 +1647,7 @@ print(classification_report(y_test, pred_final, target_names=["normal", "ataque"
 
 
     
-![figura](trabalho_pratico_am_files/trabalho_pratico_am_30_0.png)
+![figura](trabalho_pratico_am_files/trabalho_pratico_am_40_0.png)
     
 
 
@@ -1520,6 +1704,26 @@ comp.round(3)
 </div>
 
 
+
+**Leitura dos resultados no teste.**
+
+- **Modelo final.** Com o limiar escolhido, o Gradient Boosting detectou **79,2%** dos ataques (contra
+  66,7% no limiar 0,5), com FPR de **3,8%** (contra 2,7%), precisão de 96,5% e ROC-AUC de 0,958. Em números
+  absolutos: 2.672 ataques não detectados e 371 alarmes falsos em 22.544 conexões. O novo limiar recuperou
+  1.606 ataques ao custo de 109 alarmes falsos a mais. O baseline não detecta nenhum ataque.
+- **A validação por tipo de ataque previu o teste; a estratificada, não.** No limiar 0,5, a CV estratificada
+  indicava recall de 0,998, a CV por tipo indicava 0,669 e o teste deu **0,667**. Isso confirma a hipótese
+  da Seção 2 e é o principal resultado metodológico do trabalho: **a forma de validar importa mais do que a
+  escolha do algoritmo**. A validação aleatória mede uma situação (ataques conhecidos) que não é a de uso real.
+- **A ROC-AUC caiu menos que o recall** (0,982 na CV por tipo → 0,958 no teste). O teste é ainda mais difícil
+  que a simulação, porque também tem tráfego normal com perfil diferente (Seção 8.1).
+- **Por que não a árvore única, que teve recall maior no limiar 0,5 (0,681)?** Porque no limiar 0,5 os
+  modelos operam com FPR diferentes. A árvore precisou de 3,9% de FPR para detectar 68,1%; o Gradient
+  Boosting, com FPR praticamente igual (3,8%), detecta 79,2%. A ROC-AUC, que compara todos os limiares,
+  mostra a mesma coisa (0,821 contra 0,958).
+- **Random Forest.** Teve ROC-AUC um pouco maior no teste (0,965 contra 0,958). Não trocamos de modelo por
+  isso: escolher pelo resultado do teste o transformaria em validação, e o desempenho reportado deixaria de
+  ser uma estimativa honesta.
 
 ## 8. Discussão
 
@@ -1624,7 +1828,7 @@ ax.legend(title="tipo de ataque", ncol=2, loc="upper center"); plt.tight_layout(
 
 
     
-![figura](trabalho_pratico_am_files/trabalho_pratico_am_33_1.png)
+![figura](trabalho_pratico_am_files/trabalho_pratico_am_44_1.png)
     
 
 
@@ -1807,21 +2011,12 @@ display(pd.concat({"FP": fp.service.value_counts().head(6),
 </div>
 
 
-**Desempenho no teste (7.4).** Com o limiar escolhido, o Gradient Boosting detectou **79,2%** dos ataques
-(contra 66,7% no limiar 0,5), com FPR de **3,8%** (contra 2,7%) e ROC-AUC de 0,958. São 2.672 ataques não
-detectados e 371 alarmes falsos em 22.544 conexões.
-
-**A validação por tipo de ataque previu o teste; a estratificada, não.** No limiar 0,5, a CV estratificada
-indicava recall de 0,998, a CV por tipo indicava 0,669 e o teste deu 0,667. Este é o principal resultado
-metodológico do trabalho: **a forma de validar importa mais do que a escolha do algoritmo**. Uma validação
-aleatória mede outra situação (ataques conhecidos), e não a de uso real.
-
-**Onde o modelo erra (por categoria):**
+**Onde o modelo erra (por categoria).**
 - **DoS e Probe conhecidos: 100% de detecção.** São ataques volumosos com assinatura estatística forte
   (muitas conexões, erros `S0`/`REJ`).
 - **DoS e Probe novos: 68% e 87%.** Varreduras novas (`mscan`, `saint`) se parecem com as conhecidas.
-  `mailbomb` (23% detectado) e `processtable` (71%) são DoS que não geram o padrão de erro de conexão típico
-  do `neptune`/`smurf`.
+  `mailbomb` (23,5% detectado) e `processtable` (70,8%) são DoS que não geram o padrão de erro de conexão
+  típico do `neptune`/`smurf`.
 - **R2L é a falha principal: 38% nos tipos conhecidos e 3% nos novos.** O caso mais claro é `guess_passwd`:
   tem 53 registros no treino e 1.231 no teste, e só 2,9% foram detectados. Ou seja, mesmo um tipo
   "conhecido" muda de perfil entre os arquivos. `snmpguess` e `snmpgetattack` (509 registros juntos)
@@ -1833,6 +2028,13 @@ aleatória mede outra situação (ataques conhecidos), e não a de uso real.
 distribuição. O caso típico é o serviço `private`: no treino, 95,5% das conexões `private` são ataques e só
 1,5% das conexões normais usam esse serviço. No teste, 8,8% das normais são `private`, e o modelo
 sinaliza 20% delas. O modelo aprendeu um atalho ("`private` ⇒ ataque") que vale no treino, mas não fora dele.
+
+> **Conclusão da análise de erros:** os erros não se distribuem ao acaso. Os ataques de **alto volume**
+> (DoS, Probe) são bem detectados mesmo quando novos; os de **baixo volume** (R2L), em que uma conexão
+> maliciosa isolada se parece com uma normal, são o ponto cego. Isso indica que melhorar o algoritmo traria
+> pouco ganho nessa categoria: seriam necessários **atributos diferentes** (conteúdo, sequência de comandos,
+> histórico de autenticação). Os falsos positivos, por sua vez, vêm de **atalhos** aprendidos no treino, o que
+> mostra a necessidade de monitorar e re-treinar o modelo em uso.
 
 ### 8.2 O que o modelo aprendeu (importância por permutação)
 
@@ -1856,7 +2058,7 @@ imp.head(8).round(4)
 
 
     
-![figura](trabalho_pratico_am_files/trabalho_pratico_am_37_0.png)
+![figura](trabalho_pratico_am_files/trabalho_pratico_am_48_0.png)
     
 
 
@@ -1875,13 +2077,16 @@ imp.head(8).round(4)
 
 
 
-Os atributos mais importantes são `src_bytes`, `dst_host_srv_count`, `service` e `dst_bytes`, que também
-lideraram a separação univariada na EDA (Seção 4). O modelo se apoia em **volume de dados** e em **padrões de
-repetição de serviço** no host de destino, que distinguem bem DoS e varreduras. Por outro lado, esses atributos
-dizem pouco sobre ataques de "baixo volume" como R2L, em que uma única conexão maliciosa tem volume e padrão
-de serviço normais. Isso é coerente com a análise de erros. A importância indica o que o modelo usa, não
-causalidade; e, como há atributos muito correlacionados (taxas de erro), a importância de um grupo pode ficar
-dividida entre seus membros.
+**Leitura.** Os atributos mais importantes são `src_bytes`, `dst_host_srv_count`, `service` e `dst_bytes`,
+os mesmos que lideraram a separação univariada na EDA (Seção 4). O modelo se apoia em **volume de dados** e
+em **padrões de repetição de serviço** no host de destino, que distinguem bem DoS e varreduras. Esses
+atributos dizem pouco sobre ataques de "baixo volume" como R2L, em que uma única conexão maliciosa tem volume
+e padrão de serviço normais, o que é coerente com a análise de erros. A presença de `service` entre os mais
+importantes também é coerente com o atalho do serviço `private` visto nos falsos positivos.
+
+Dois cuidados de interpretação: (i) importância indica o que o modelo **usa**, não uma relação de causa; e
+(ii) como as taxas de erro são muito correlacionadas entre si, a importância desse grupo fica dividida entre
+seus membros, e cada um isoladamente parece menos importante do que o grupo é.
 
 ### 8.3 Limitações e riscos de generalização
 
@@ -1901,19 +2106,61 @@ dividida entre seus membros.
 - **Mapeamento de categorias.** A categoria de alguns ataques do teste (ex.: `httptunnel`) varia na
   literatura. Isso afeta apenas a tabela por categoria, não as métricas binárias.
 
+### 8.4 Registro de decisões
+
+| Fase | Decisão | Alternativa descartada | Evidência / justificativa | Seção |
+|---|---|---|---|---|
+| Negócio | Métricas principais: recall e FPR | acurácia | custo diferente de FN e FP; acurácia depende da proporção de ataques | 2 |
+| Dados | Usar a divisão oficial `KDDTrain+` / `KDDTest+` | dividir o treino aleatoriamente | o teste oficial tem 17 tipos de ataque novos: é o cenário de interesse | 3 |
+| Dados | Alvo binário; categorias só para validação e análise | alvo com 5 categorias | a decisão do IDS é alertar ou não | 3 |
+| Preparação | Descartar `difficulty` e `num_outbound_cmds` | manter | vazamento; atributo constante | 3, 5 |
+| Preparação | One-hot com `handle_unknown="ignore"` | ordinal / target encoding | sem ordem entre categorias; robustez a serviços novos | 4, 5 |
+| Preparação | `log1p` em 13 atributos de cauda longa | só padronizar; remover outliers | +0,041 de ROC-AUC na regressão logística; neutro nas árvores | 4, 7.2 |
+| Preparação | Manter outliers e atributos correlacionados | remover | outliers são sinal de ataque; árvores e L2 toleram redundância | 4 |
+| Preparação | Sem balanceamento de classes | SMOTE / pesos | classe binária equilibrada; o problema é generalização | 4 |
+| Modelagem | Baseline `DummyClassifier` + 4 modelos | KNN, SVM | custo com 126 mil exemplos e distâncias pouco confiáveis com one-hot | 6.1 |
+| Validação | **CV por tipo de ataque** para todas as escolhas | CV estratificada | a estratificada previu recall de 0,998; o teste deu 0,667; a por tipo previu 0,669 | 6.2, 7.4 |
+| Seleção | Critério de seleção: ROC-AUC | recall no limiar 0,5 | o limiar é escolhido depois; a AUC avalia a ordenação | 6.3 |
+| Seleção | Hiperparâmetros mais regularizados | os mais complexos da grade | melhor AUC em ataques não vistos | 6.1, 7 |
+| Seleção | Modelo final: Gradient Boosting | Random Forest | maior AUC (0,982) e maior recall (0,669) na CV por tipo | 7.1, 7.3 |
+| Operação | Limiar 0,039 (FPR ≤ 1% na validação) | limiar 0,5 | detecção no teste de 66,7% → 79,2%, com FPR de 2,7% → 3,8% | 6.4, 7.3, 7.4 |
+| Avaliação | Não trocar de modelo após o teste | trocar pelo Random Forest (AUC de teste maior) | o teste deve ser uma estimativa independente | 7.4 |
+
+### 8.5 Implantação: como o modelo seria usado
+
+Esta seção corresponde à fase de implantação do CRISP-DM. O modelo não deve ser implantado como está (ver
+limitações na Seção 8.3), mas o estudo permite dizer **como** uma solução desse tipo deveria ser usada:
+
+1. **Como complemento, não como substituto, de um IDS por assinaturas.** O modelo detecta todos os DoS e
+   Probe conhecidos e a maior parte dos novos, mas tem um ponto cego em ataques de baixo volume (R2L), que
+   precisam de inspeção de conteúdo.
+2. **Para priorizar alertas, não para bloquear tráfego automaticamente.** Com FPR de 3,8% no teste, um
+   bloqueio automático afetaria usuários legítimos. A probabilidade dada pelo modelo pode ordenar a fila de
+   análise, colocando primeiro as conexões mais suspeitas.
+3. **Com o limiar como parâmetro de operação.** O limiar deve ser recalibrado com dados da própria rede, de
+   acordo com quantos alertas por dia a equipe consegue analisar.
+4. **Com monitoramento contínuo.** Os falsos positivos do serviço `private` mostram que mudanças no tráfego
+   normal degradam o modelo. É preciso acompanhar a taxa de alertas e a distribuição dos atributos, e
+   re-treinar periodicamente com tráfego atual rotulado.
+5. **Com validação por tipo de ataque em cada re-treino**, para que a estimativa de desempenho continue
+   refletindo ataques novos, e não apenas os já conhecidos.
+
 ## 9. Conclusão
 
-O objetivo era verificar se um classificador distingue tráfego normal de ataques e se **continua funcionando
-diante de tipos de ataque novos**. Para ataques **conhecidos**, a resposta é sim: os modelos de árvore
-passam de 99,7% de detecção com cerca de 0,1% de alarmes falsos (CV estratificada). Para ataques **novos**, o
-desempenho cai muito: o modelo final (Gradient Boosting) detecta **79%** dos ataques do teste oficial, com
-**3,8%** de alarmes falsos, contra 0% de detecção do baseline.
+**Resposta à questão.** Um classificador treinado com conexões rotuladas distingue muito bem tráfego normal
+de ataques **conhecidos**, mas perde parte da capacidade diante de **tipos de ataque novos**: o modelo final
+detectou 79,2% dos ataques do teste oficial, com 3,8% de alarmes falsos, contra 0% do baseline. A perda se
+concentra em ataques de baixo volume (R2L) e se deve principalmente aos atributos disponíveis.
+
+Para ataques **conhecidos**, os modelos de árvore passam de 99,7% de detecção com cerca de 0,1% de alarmes
+falsos (CV estratificada). Para ataques **novos**, o desempenho cai muito, e a forma de medir essa queda foi
+o principal aprendizado do trabalho.
 
 **Principais achados:**
 1. **A validação precisa imitar o cenário de uso.** A CV por tipo de ataque, construída só com o treino,
    previu o recall do teste (0,669 contra 0,667). A CV estratificada o superestimou em mais de 30 pontos.
 2. Modelos de **conjunto de árvores** generalizam melhor que a árvore única e que a regressão logística
-   (ROC-AUC ≈ 0,96 no teste contra 0,82–0,88).
+   (ROC-AUC ≈ 0,96 no teste contra 0,82–0,88), e as versões **mais regularizadas** foram as preferidas.
 3. Diante de ataques novos, os modelos ainda **ordenam** bem, mas ficam pouco confiantes. Por isso,
    **ajustar o limiar** com dados que simulam ataques novos aumentou a detecção no teste de 67% para 79%.
 4. A principal falha (R2L, especialmente `guess_passwd` e SNMP) vem do **limite dos atributos**, e não do
@@ -1921,7 +2168,8 @@ desempenho cai muito: o modelo final (Gradient Boosting) detecta **79%** dos ata
 
 **Trabalhos futuros:** avaliar em bases mais recentes e de IoT (ex.: CIC-IDS2017, TON_IoT, CICIoT2023);
 combinar o classificador com **detecção de anomalias** (modelo treinado só com tráfego normal) para ataques
-novos; calibrar as probabilidades; e incluir atributos de conteúdo ou de fluxo mais ricos.
+novos; calibrar as probabilidades; usar CV aninhada na seleção de hiperparâmetros; e incluir atributos de
+conteúdo ou de fluxo mais ricos.
 
 ## 10. Referências e declaração de fontes
 
